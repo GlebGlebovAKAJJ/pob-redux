@@ -10893,14 +10893,39 @@ function plannerUtil.cells(line)
 	return cells
 end
 
--- Notes are written in markdown; the game shows the description as typed.
+-- Flatten Notes markup for the game's plain-text description.
 function plannerUtil.description(s)
-	local lines = {}
-	for line in (plannerUtil.plain(s) .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = line end
+	local function plain(line)
+		if line:find("{#", 1, true) and plannerUtil.plain(line):match("^#+%s") then
+			line = line:gsub("%s+{#[^%s{}]+}(%s*#*%s*)$", "%1")
+		end
+		-- A numeric footnote marker otherwise looks like a PoB colour code.
+		return plannerUtil.plain((line:gsub("%[%^([%w_%-]+)%]", "[%1]")))
+	end
+	local lines, sections, closing, open = {}, {}, {}, {}
+	local fenced = false
+	for line in (tostring(s or ""):gsub("\r", "") .. "\n"):gmatch("(.-)\n") do
+		local index = #lines + 1
+		local rendered = plannerUtil.plain(line)
+		if rendered:match("^%s*```") then
+			fenced = not fenced
+		elseif not fenced then
+			rendered = plain(line)
+			local title = line:match("^%s*:::%s+details%s+(%S.-)%s*$")
+			if title then
+				open[#open + 1] = { index = index, title = plain(title) }
+			elseif line:match("^%s*:::%s*$") and #open > 0 then
+				local section = table.remove(open)
+				sections[section.index], closing[index] = section.title, true
+			end
+		end
+		lines[index] = rendered
+	end
 	local function inline(line)
 		line = line:gsub("!?%[([^%]\n]*)%]%((https?://[^%s%)]+)%)", function(label, url)
 			return label ~= "" and label .. " (" .. url .. ")" or url
 		end)
+		line = line:gsub("%[([^%]\n]*)%]%(#[^%s%)]+%)", "%1")
 		line = line:gsub("%*%*([^%*%s].-)%*%*", function(inner)
 			return inner:find("[^%*%s]$") and inner or nil
 		end)
@@ -10917,6 +10942,10 @@ function plannerUtil.description(s)
 			code = not code
 		elseif code then
 			out[#out + 1] = line
+		elseif sections[i] then
+			out[#out + 1] = inline(sections[i])
+		elseif closing[i] then
+			-- Only remove delimiters from matched disclosures.
 		else
 			local hashes, title = line:match("^(#+)%s+(.-)%s*$")
 			local width = line:find("|", 1, true) and separator(lines[i + 1]) and #plannerUtil.cells(line)
@@ -10925,7 +10954,7 @@ function plannerUtil.description(s)
 			elseif width and width == #plannerUtil.cells(lines[i + 1]) then
 				out[#out + 1] = inline(table.concat(plannerUtil.cells(line), " | "))
 				i = i + 2
-				while lines[i] and lines[i]:find("|", 1, true) and lines[i]:match("%S") do
+				while lines[i] and lines[i]:find("|", 1, true) and not sections[i] do
 					out[#out + 1] = inline(table.concat(plannerUtil.cells(lines[i]), " | "))
 					i = i + 1
 				end
